@@ -113,7 +113,16 @@ set(CoreGraphics_sources
 set_source_files_properties(${CoreGraphics_sources} LANGUAGE C)
 
 set(DYLIB_COMPAT_VERSION "64.0.0")
-set(DYLIB_CURRENT_VERSION "1070.22.0")
+# MEASURED 2026-10-12: this is the ABI level OUR build offers to clients, and it answers the load
+# command in Xcode 26.3's DVTFoundation, which demands "current version 1965.1.2". Note the shape of
+# the answer: our compatibility version already matches the client's (64.0.0), and only the current
+# version is raised -- that is a deliberate answer to a specific load command, not a guess, and the
+# implementation behind it is not Apple's.
+#
+# COCOTRON-DERIVED FILE: a future re-sync against cocotron upstream will not carry this edit, because
+# upstream declares 1070.22.0. Re-apply it (and this comment) if that happens; the client's load
+# command is the evidence.
+set(DYLIB_CURRENT_VERSION "1965.1.2")
 
 set(FRAMEWORK_VERSION "A")
 
