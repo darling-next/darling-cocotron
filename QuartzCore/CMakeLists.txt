@@ -26,6 +26,7 @@ set(QuartzCore_sources
 	CAAnimation.m
 	CABase.m
 	CABasicAnimation.m
+	CADisplay.m
 	CAContext.m
 	CAEmitterCell.m
 	CAEmitterLayer.m
@@ -36,6 +37,7 @@ set(QuartzCore_sources
 	CAMediaTimingFunction.m
 	CAPropertyAnimation.m
 	CARenderer.m
+	CARenderServer.m
 	CATransactionGroup.m
 	CATransaction.m
 	CATransform3D.m
