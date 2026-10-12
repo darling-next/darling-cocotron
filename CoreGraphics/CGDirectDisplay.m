@@ -461,6 +461,39 @@ io_service_t CGDisplayIOServicePort(CGDirectDisplayID displayID) {
     return servicePort;
 }
 
+/* The accelerator a display is driven by -- and the honest answer on this guest: none.
+ *
+ * MEASURED NEED, 2026-10-12. Xcode 26.3's SharedFrameworks/DVTInstrumentsFoundation.framework links
+ * this framework strongly and binds _CGSAcceleratorForDisplayNumber through __DATA_CONST __got, so
+ * the symbol must exist for the client to load. Nothing in this tree defined it. Apple's own
+ * CoreGraphics only aliases it to SkyLight's SLSAcceleratorForDisplayNumber (see the SDK's
+ * CoreGraphics.tbd, which lists both), and the SDK ships SkyLight as a .tbd with no implementation,
+ * so there is no implementation to port.
+ *
+ * THE ABI COMES FROM THE TWO CALL SITES, not from a guess -- DVTInstrumentsFoundation and RenderBox
+ * both call it the same way. The first argument is a 32-bit display number (RenderBox passes
+ * CGMainDisplayID() when it has none); the second and third are pointers to two 32-bit values that
+ * both callers zero before the call and read only when the return value is zero; and the return
+ * value is a kern_return_t (RenderBox branches on `cbz w0`).
+ *
+ * THE NON-ZERO RETURN IS THE POINT. A darling guest has no graphics accelerator: no GPU device to
+ * name, no accelerator service or registry entry to hand back, which is the same fact MetalNoGPU
+ * answers for MTLDevice. So this reports kIOReturnNotFound with both out values left at zero, the
+ * truthful "there is no accelerator for this display", rather than kIOReturnSuccess with invented
+ * identifiers -- a caller told "success" would go on to match a device that does not exist.
+ */
+kern_return_t CGSAcceleratorForDisplayNumber(CGDirectDisplayID displayNumber,
+                                             uint32_t *acceleratorID,
+                                             uint32_t *acceleratorIndex)
+{
+    if (acceleratorID != NULL)
+        *acceleratorID = 0;
+    if (acceleratorIndex != NULL)
+        *acceleratorIndex = 0;
+
+    return kIOReturnNotFound;
+}
+
 CGError CGWarpMouseCursorPosition(CGPoint newCursorPosition) {
     NSDisplay *display = currentDisplay();
     if (!display)
