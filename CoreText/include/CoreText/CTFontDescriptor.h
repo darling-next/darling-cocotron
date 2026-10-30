@@ -1,4 +1,5 @@
 #import <CoreFoundation/CFString.h>
+#import <CoreFoundation/CFDictionary.h>
 #import <CoreText/CoreTextExport.h>
 #import <CoreText/CTFontTraits.h>
 
@@ -37,6 +38,10 @@ typedef enum CTFontOrientation : uint32_t {
   kCTFontOrientationVertical = 2,
   kCTFontVerticalOrientation = 2, // Deprecated
 } CTFontOrientation;
+
+CORETEXT_EXPORT CFTypeID CTFontDescriptorGetTypeID(void);
+CORETEXT_EXPORT CTFontDescriptorRef CTFontDescriptorCreateWithAttributes(CFDictionaryRef attributes);
+CORETEXT_EXPORT CFDictionaryRef CTFontDescriptorCopyAttributes(CTFontDescriptorRef descriptor);
 
 CORETEXT_EXPORT CFTypeRef CTFontDescriptorCopyAttribute(CTFontDescriptorRef descriptor, CFStringRef attribute);
 
