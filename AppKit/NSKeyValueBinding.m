@@ -37,6 +37,8 @@ NSBindingName NSFontBoldBinding = @"fontBold";
 NSBindingName NSFontItalicBinding = @"fontItalic";
 NSBindingName NSHiddenBinding = @"hidden";
 NSBindingName NSImageBinding = @"image";
+// Apple's Cocoa Bindings Reference, NSProgressIndicator "isIndeterminate".
+NSBindingName NSIsIndeterminateBinding = @"isIndeterminate";
 NSBindingName NSSelectedIndexBinding = @"selectedIndex";
 NSBindingName NSSelectedObjectBinding = @"selectedObject";
 NSBindingName NSSelectedObjectsBinding = @"selectedObjects";
