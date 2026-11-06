@@ -4,6 +4,7 @@
 #import <Foundation/NSString.h>
 #import <QuartzCore/CALayerContext.h>
 #import <QuartzCore/CATransaction.h>
+#import "CARemoteLayerInternal.h"
 
 NSString *const kCATransactionAnimationDuration =
         @"kCATransactionAnimationDuration";
@@ -102,16 +103,23 @@ static CATransactionGroup *createImplicitTransactionGroupIfNeeded() {
 }
 
 + (void) commit {
-    [transactionStack() removeLastObject];
+    NSMutableArray *stack = transactionStack();
+    if ([stack count])
+        [stack removeLastObject];
+    if (![stack count])
+        CARemoteCommitContexts();
 }
 
 + (void) flush {
+    CARemoteCommitContexts();
 }
 
 + (void) lock {
+    CARemoteTransactionLock();
 }
 
 + (void) unlock {
+    CARemoteTransactionUnlock();
 }
 
 @end

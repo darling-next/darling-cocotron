@@ -68,7 +68,7 @@ CA_EXPORT NSString *const kCAContentsFormatGray8Uint;
     CGPoint _anchorPoint;
     CGPoint _position;
     CGRect _bounds;
-    CGFloat _opacity;
+    float _opacity;
     BOOL _opaque;
     id _contents;
     CATransform3D _transform;
@@ -78,9 +78,11 @@ CA_EXPORT NSString *const kCAContentsFormatGray8Uint;
     BOOL _needsDisplay;
     NSMutableDictionary *_animations;
     NSNumber *_textureId;
+    id _remoteContext; // Non-owning; the context retains its root layer.
 }
 
 + layer;
++ (CALayer *)layerWithRemoteClientId:(uint32_t)identifier;
 
 @property(readonly) CALayer *superlayer;
 @property(copy) NSArray *sublayers;
@@ -89,10 +91,10 @@ CA_EXPORT NSString *const kCAContentsFormatGray8Uint;
 @property CGPoint position;
 @property CGRect bounds;
 @property CGRect frame;
-@property CGFloat opacity;
+@property float opacity;
 @property BOOL opaque;
 @property(retain) id contents;
-//@property CATransform3D transform;
+@property CATransform3D transform;
 @property CATransform3D sublayerTransform;
 
 @property(copy) NSString *minificationFilter;
@@ -105,6 +107,7 @@ CA_EXPORT NSString *const kCAContentsFormatGray8Uint;
 - (void) display;
 - (void) displayIfNeeded;
 - (void) drawInContext: (CGContextRef) context;
+- (void)renderInContext:(CGContextRef)context;
 - (BOOL) needsDisplay;
 - (void) removeFromSuperlayer;
 - (void) setNeedsDisplay;

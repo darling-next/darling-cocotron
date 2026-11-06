@@ -43,7 +43,72 @@ void O2DContextClipAndFillEdges(O2Context_builtin *self, int fillRuleMask);
 
 @implementation O2Context_builtin
 
+static inline void O2WriteCoverage(O2Context_builtin *self, O2Surface *surface,
+                                  O2Surface *mask, O2Paint *paint, int x, int y,
+                                  int coverage, int length) {
+    if (self->_writeCoverage_argb32f_PRE != NULL)
+        self->_writeCoverage_argb32f_PRE(surface, mask, paint, x, y, coverage,
+                                       length, self->_blend_argb32f_PRE,
+                                       self->_globalAlpha);
+    else
+        self->_writeCoverage_argb8u_PRE(surface, mask, paint, x, y, coverage,
+                                      length, self->_blend_argb8u_PRE,
+                                      self->_globalAlpha);
+}
+
 + (BOOL) canInitBitmap {
+    return YES;
+}
+
+
+ONYX2D_STATIC O2Surface *O2ContextActiveSurface(O2Context_builtin *self) {
+    if ([self->_layerStack count] > 0)
+        return O2LayerGetSurface([self->_layerStack lastObject]);
+
+    return self->_surface;
+}
+
+/* Transparency groups are composited on their own, so their storage must
+ * carry alpha even when the destination bitmap is opaque. Preserve component
+ * size, color space, byte order and floating point components; only force the
+ * alpha layout. */
+ONYX2D_STATIC O2Surface *O2CreateTransparencySurface(O2Context_builtin *self,
+                                                     size_t width,
+                                                     size_t height) {
+    O2ColorSpaceRef colorSpace = O2ImageGetColorSpace(self->_surface);
+    O2BitmapInfo bitmapInfo = O2ImageGetBitmapInfo(self->_surface);
+    size_t bitsPerComponent = O2ImageGetBitsPerComponent(self->_surface);
+    BOOL releaseColorSpace = NO;
+
+    if (colorSpace == NULL ||
+        O2ColorSpaceGetModel(colorSpace) != kO2ColorSpaceModelRGB) {
+        // Gray/other scratch formats cannot store alpha here. Use a real
+        // premultiplied RGB intermediate instead of an opaque gray buffer.
+        colorSpace = O2ColorSpaceCreateDeviceRGB();
+        releaseColorSpace = YES;
+        bitsPerComponent = 8;
+        bitmapInfo &= ~kO2BitmapFloatComponents;
+    }
+
+    bitmapInfo &= ~kO2BitmapAlphaInfoMask;
+    bitmapInfo |= kO2ImageAlphaPremultipliedLast;
+
+    O2Surface *surface =
+            [[[self surfaceClass] alloc] initWithBytes: NULL
+                                                 width: width
+                                                height: height
+                                      bitsPerComponent: bitsPerComponent
+                                           bytesPerRow: 0
+                                            colorSpace: colorSpace
+                                            bitmapInfo: bitmapInfo];
+
+    if (releaseColorSpace)
+        O2ColorSpaceRelease(colorSpace);
+
+    return surface;
+}
+
+- (BOOL) supportsGlobalAlpha {
     return YES;
 }
 
@@ -92,6 +157,19 @@ void O2DContextClipAndFillEdges(O2Context_builtin *self, int fillRuleMask);
     O2RasterizerSetViewport(self, 0, 0, O2ImageGetWidth(_surface),
                             O2ImageGetHeight(_surface));
     [self reallocateForSurface];
+    return self;
+}
+
+- initWithSize: (O2Size) size context: (O2Context *) otherX {
+    O2Surface *surface = O2CreateTransparencySurface(
+            (O2Context_builtin *) otherX, size.width, size.height);
+
+    if (surface == nil) {
+        [self release];
+        return nil;
+    }
+    self = [self initWithSurface: surface flipped: NO];
+    [surface release];
     return self;
 }
 
@@ -177,25 +255,35 @@ void O2DContextClipAndFillEdges(O2Context_builtin *self, int fillRuleMask);
     [self->_layerStack removeLastObject];
 
     O2Size size = [self size];
+    O2GState *gState = O2ContextCurrentGState(self);
+    O2AffineTransform savedDeviceTransform = gState->_deviceSpaceTransform;
 
-    if (O2ContextCurrentGState(self)->_shadowKernel) {
-        O2Surface *shadow =
-                [self createSurfaceWithWidth: O2ImageGetWidth(_surface)
-                                      height: O2ImageGetHeight(_surface)];
+    /* Drawing inside the layer already used the caller's CTM, so the layer
+     * surface holds device-space pixels. Composite those pixels 1:1 in surface
+     * coordinates instead of transforming them a second time with the outer
+     * CTM. The restored clip, blend mode and global alpha still apply. */
+    O2AffineTransform surfaceToDevice = O2AffineTransformMake(
+            1, 0, 0, -1, 0, O2ImageGetHeight(_surface));
+    O2GStateSetDeviceSpaceCTM(gState, surfaceToDevice);
+
+    if (gState->_shadowKernel) {
+        O2Surface *shadow = O2CreateTransparencySurface(
+                self, O2ImageGetWidth(_surface), O2ImageGetHeight(_surface));
 
         O2SurfaceGaussianBlur(shadow, O2LayerGetSurface(layer),
-                              O2ContextCurrentGState(self)->_shadowKernel,
-                              O2ContextCurrentGState(self)->_shadowColor);
+                              gState->_shadowKernel, gState->_shadowColor);
         O2ContextDrawImage(
                 self,
-                O2RectMake(O2ContextCurrentGState(self)->_shadowOffset.width,
-                           O2ContextCurrentGState(self)->_shadowOffset.height,
-                           size.width, size.height),
+                O2RectMake(gState->_shadowOffset.width,
+                           gState->_shadowOffset.height, size.width,
+                           size.height),
                 shadow);
     }
 
     O2ContextDrawLayerInRect(self, O2RectMake(0, 0, size.width, size.height),
                              layer);
+
+    O2GStateSetDeviceSpaceCTM(gState, savedDeviceTransform);
     O2LayerRelease(layer);
 }
 
@@ -709,9 +797,55 @@ ONYX2D_STATIC void O2ApplyCoverageToSpan_largb32f_PRE(O2argb32f *dst,
  * pixels which aren't generated and positive chunk for pixels that are. We need
  * to make sure we cover the entire span so we loop until the span is complete.
  */
+
+ONYX2D_STATIC_INLINE uint8_t O2GlobalAlpha8u(O2Float alpha) {
+    return (uint8_t) (alpha * 255.0f + 0.5f);
+}
+
+/* Global alpha scales premultiplied source color, exactly like CGContext's
+ * global alpha: apply it once to the source span before any blend mode. */
+ONYX2D_STATIC_INLINE void O2ApplyGlobalAlphaToSpan_largb8u_PRE(
+        O2argb8u *span, int length, uint8_t alpha)
+{
+    int i;
+
+    for (i = 0; i < length; i++) {
+        span[i].r = O2Image_8u_mul_8u_div_255(span[i].r, alpha);
+        span[i].g = O2Image_8u_mul_8u_div_255(span[i].g, alpha);
+        span[i].b = O2Image_8u_mul_8u_div_255(span[i].b, alpha);
+        span[i].a = O2Image_8u_mul_8u_div_255(span[i].a, alpha);
+    }
+}
+
+void O2ApplyGlobalAlphaToSpan_argb8u_PRE(O2argb8u *span, int length,
+                                         O2Float alpha)
+{
+    uint8_t alpha8u = O2GlobalAlpha8u(alpha);
+
+    if (alpha8u != 255)
+        O2ApplyGlobalAlphaToSpan_largb8u_PRE(span, length, alpha8u);
+}
+
+ONYX2D_STATIC_INLINE void O2ApplyGlobalAlphaToSpan_largb32f_PRE(
+        O2argb32f *span, int length, O2Float alpha)
+{
+    int i;
+
+    for (i = 0; i < length; i++)
+        span[i] = O2argb32fMultiplyByFloat(span[i], alpha);
+}
+
+void O2ApplyGlobalAlphaToSpan_argb32f_PRE(O2argb32f *span, int length,
+                                          O2Float alpha)
+{
+    if (alpha < 1.0f)
+        O2ApplyGlobalAlphaToSpan_largb32f_PRE(span, length, alpha);
+}
+
 ONYX2D_STATIC_INLINE void O2RasterizeWriteCoverageSpan8888_Normal(
         O2Surface *surface, O2Surface *mask, O2Paint *paint, int x, int y,
-        int coverage, int length, O2BlendSpan_argb8u blendFunction)
+        int coverage, int length, O2BlendSpan_argb8u blendFunction,
+        O2Float globalAlpha)
 {
     O2argb8u *dst = __builtin_alloca(length * sizeof(O2argb8u));
     O2argb8u *direct = surface->_read_argb8u(surface, x, y, dst, length);
@@ -720,6 +854,7 @@ ONYX2D_STATIC_INLINE void O2RasterizeWriteCoverageSpan8888_Normal(
         dst = direct;
 
     O2argb8u *src = __builtin_alloca(length * sizeof(O2argb8u));
+    uint8_t globalAlpha8u = O2GlobalAlpha8u(globalAlpha);
 
     while (YES) {
         int chunk = O2PaintReadSpan_argb8u_PRE(paint, x, y, src, length);
@@ -727,6 +862,9 @@ ONYX2D_STATIC_INLINE void O2RasterizeWriteCoverageSpan8888_Normal(
         if (chunk < 0) // skip
             chunk = -chunk;
         else {
+            if (globalAlpha8u != 255)
+                O2ApplyGlobalAlphaToSpan_largb8u_PRE(src, chunk, globalAlpha8u);
+
             O2argb8u_sover_by_coverage(src, dst, coverage, chunk);
             // FIXME: doesnt handle mask if present
 
@@ -747,7 +885,8 @@ ONYX2D_STATIC_INLINE void O2RasterizeWriteCoverageSpan8888_Normal(
 
 ONYX2D_STATIC_INLINE void O2RasterizeWriteCoverageSpan8888_Copy(
         O2Surface *surface, O2Surface *mask, O2Paint *paint, int x, int y,
-        int coverage, int length, O2BlendSpan_argb8u blendFunction)
+        int coverage, int length, O2BlendSpan_argb8u blendFunction,
+        O2Float globalAlpha)
 {
     O2argb8u *dst = __builtin_alloca(length * sizeof(O2argb8u));
     O2argb8u *direct = surface->_read_argb8u(surface, x, y, dst, length);
@@ -756,6 +895,7 @@ ONYX2D_STATIC_INLINE void O2RasterizeWriteCoverageSpan8888_Copy(
         dst = direct;
 
     O2argb8u *src = __builtin_alloca(length * sizeof(O2argb8u));
+    uint8_t globalAlpha8u = O2GlobalAlpha8u(globalAlpha);
 
     while (YES) {
         int chunk = O2PaintReadSpan_argb8u_PRE(paint, x, y, src, length);
@@ -763,6 +903,9 @@ ONYX2D_STATIC_INLINE void O2RasterizeWriteCoverageSpan8888_Copy(
         if (chunk < 0) // skip
             chunk = -chunk;
         else {
+            if (globalAlpha8u != 255)
+                O2ApplyGlobalAlphaToSpan_largb8u_PRE(src, chunk, globalAlpha8u);
+
             O2argb8u_copy_by_coverage(src, dst, coverage, chunk);
             // FIXME: doesnt handle mask if present
 
@@ -785,7 +928,8 @@ ONYX2D_STATIC_INLINE void O2RasterizeWriteCoverageSpan8888_Copy(
 ONYX2D_STATIC_INLINE void
 O2RasterizeWriteCoverageSpan8888(O2Surface *surface, O2Surface *mask,
                                  O2Paint *paint, int x, int y, int coverage,
-                                 int length, O2BlendSpan_argb8u blendFunction)
+                                 int length, O2BlendSpan_argb8u blendFunction,
+                                 O2Float globalAlpha)
 {
     O2argb8u *dst = __builtin_alloca(length * sizeof(O2argb8u));
     O2argb8u *direct = surface->_read_argb8u(surface, x, y, dst, length);
@@ -794,6 +938,7 @@ O2RasterizeWriteCoverageSpan8888(O2Surface *surface, O2Surface *mask,
         dst = direct;
 
     O2argb8u *src = __builtin_alloca(length * sizeof(O2argb8u));
+    uint8_t globalAlpha8u = O2GlobalAlpha8u(globalAlpha);
 
     while (YES) {
         int chunk = O2PaintReadSpan_argb8u_PRE(paint, x, y, src, length);
@@ -801,6 +946,9 @@ O2RasterizeWriteCoverageSpan8888(O2Surface *surface, O2Surface *mask,
         if (chunk < 0) // skip
             chunk = -chunk;
         else {
+            if (globalAlpha8u != 255)
+                O2ApplyGlobalAlphaToSpan_largb8u_PRE(src, chunk, globalAlpha8u);
+
             blendFunction(src, dst, chunk);
 
             // apply masking
@@ -833,7 +981,8 @@ O2RasterizeWriteCoverageSpan8888(O2Surface *surface, O2Surface *mask,
 ONYX2D_STATIC_INLINE void
 O2RasterizeWriteCoverageSpanffff(O2Surface *surface, O2Surface *mask,
                                  O2Paint *paint, int x, int y, int coverage,
-                                 int length, O2BlendSpan_argb32f blendFunction)
+                                 int length, O2BlendSpan_argb32f blendFunction,
+                                 O2Float globalAlpha)
 {
     O2argb32f *dst = __builtin_alloca(length * sizeof(O2argb32f));
     O2argb32f *direct = O2Image_read_argb32f(surface, x, y, dst, length);
@@ -849,6 +998,9 @@ O2RasterizeWriteCoverageSpanffff(O2Surface *surface, O2Surface *mask,
         if (chunk < 0) // skip
             chunk = -chunk;
         else {
+            if (globalAlpha < 1.0f)
+                O2ApplyGlobalAlphaToSpan_largb32f_PRE(src, chunk, globalAlpha);
+
             blendFunction(src, dst, chunk);
 
             // apply masking
@@ -1090,9 +1242,8 @@ void O2DContextFillEdgesOnSurface(O2Context_builtin *self, O2Surface *surface,
         NSLog(@"xlimit=%d,ylimit=%d",xlimit,ylimit);
         }
 #endif
-                    self->_writeCoverageFunction(
-                            surface, mask, paint, node->scanx, scany,
-                            node->coverage, node->length, self->_blendFunction);
+                    O2WriteCoverage(self, surface, mask, paint, node->scanx,
+                                    scany, node->coverage, node->length);
                 }
                 continue;
             }
@@ -1290,9 +1441,8 @@ void O2DContextFillEdgesOnSurface(O2Context_builtin *self, O2Surface *surface,
         NSLog(@"xlimit=%d,ylimit=%d",xlimit,ylimit);
         }
 #endif
-            self->_writeCoverageFunction(surface, mask, paint, node->scanx,
-                                         scany, node->coverage, node->length,
-                                         self->_blendFunction);
+            O2WriteCoverage(self, surface, mask, paint, node->scanx, scany,
+                            node->coverage, node->length);
         }
     }
 
@@ -1313,15 +1463,20 @@ void O2DContextFillEdgesOnSurface(O2Context_builtin *self, O2Surface *surface,
 void O2DContextClipAndFillEdges(O2Context_builtin *self, int fillRuleMask) {
     O2Image *mask =
             (self->_clipContext != nil) ? self->_clipContext->_surface : nil;
-    O2Surface *surface;
-
-    if ([self->_layerStack count] > 0)
-        surface = O2LayerGetSurface([self->_layerStack lastObject]);
-    else
-        surface = self->_surface;
+    O2Surface *surface = O2ContextActiveSurface(self);
 
     O2DContextFillEdgesOnSurface(self, surface, mask, self->_paint,
                                  fillRuleMask);
+}
+
+O2Float O2ContextEffectiveGlobalAlpha(O2Context_builtin *self) {
+    O2Float alpha = O2ContextCurrentGState(self)->_alpha;
+
+    if (!(alpha >= 0.0f))
+        return 0.0f;
+    if (alpha > 1.0f)
+        return 1.0f;
+    return alpha;
 }
 
 void O2ContextSetupPaintAndBlendMode(O2Context_builtin *self, O2PaintRef paint,
@@ -1330,12 +1485,17 @@ void O2ContextSetupPaintAndBlendMode(O2Context_builtin *self, O2PaintRef paint,
     RI_ASSERT(blendMode >= kO2BlendModeNormal &&
               blendMode <= kO2BlendModePlusLighter);
 
+    O2Float globalAlpha = O2ContextEffectiveGlobalAlpha(self);
+    self->_globalAlpha = globalAlpha;
+
     self->_blend_argb8u_PRE = NULL;
     self->_writeCoverage_argb8u_PRE = NULL;
+    self->_writeCoverage_argb32f_PRE = NULL;
 
     O2ContextSetPaint(self, paint);
 
-    if (O2PaintIsOpaque(self->_paint) && (blendMode == kO2BlendModeNormal))
+    if (O2PaintIsOpaque(self->_paint) && globalAlpha >= 1.0f &&
+        (blendMode == kO2BlendModeNormal))
         blendMode = kO2BlendModeCopy;
 
     switch (blendMode) {
@@ -1462,18 +1622,13 @@ void O2ContextSetupPaintAndBlendMode(O2Context_builtin *self, O2PaintRef paint,
         break;
     }
 
-    if (self->_writeCoverage_argb8u_PRE != NULL) {
-        self->_blendFunction = NULL;
-        self->_writeCoverageFunction = self->_writeCoverage_argb8u_PRE;
-    } else {
-        if (self->_blend_argb8u_PRE != NULL) {
-            self->_blendFunction = self->_blend_argb8u_PRE;
-            self->_writeCoverageFunction = O2RasterizeWriteCoverageSpan8888;
-        } else {
-            self->_blendFunction = self->_blend_argb32f_PRE;
-            self->_writeCoverageFunction = O2RasterizeWriteCoverageSpanffff;
-        }
-    }
+    O2Surface *targetSurface = O2ContextActiveSurface(self);
+
+    if (O2SurfaceUsesFloatSpans(targetSurface) ||
+        self->_blend_argb8u_PRE == NULL)
+        self->_writeCoverage_argb32f_PRE = O2RasterizeWriteCoverageSpanffff;
+    else if (self->_writeCoverage_argb8u_PRE == NULL)
+        self->_writeCoverage_argb8u_PRE = O2RasterizeWriteCoverageSpan8888;
 }
 
 void O2ContextSetPaint(O2Context_builtin *self, O2PaintRef paint) {

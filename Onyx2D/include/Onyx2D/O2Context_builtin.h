@@ -68,7 +68,13 @@ typedef void (*O2BlendSpan_argb32f)(O2argb32f *src, O2argb32f *dst, int length);
 typedef void (*O2WriteCoverage_argb8u)(O2Surface *surface, O2Surface *mask,
                                        O2Paint *paint, int x, int y,
                                        int coverage, int length,
-                                       O2BlendSpan_argb8u blendFunction);
+                                       O2BlendSpan_argb8u blendFunction,
+                                       O2Float globalAlpha);
+typedef void (*O2WriteCoverage_argb32f)(O2Surface *surface, O2Surface *mask,
+                                        O2Paint *paint, int x, int y,
+                                        int coverage, int length,
+                                        O2BlendSpan_argb32f blendFunction,
+                                        O2Float globalAlpha);
 
 @class O2Surface, O2Context_builtin;
 
@@ -80,8 +86,11 @@ typedef void (*O2WriteCoverage_argb8u)(O2Surface *surface, O2Surface *mask,
     O2BlendSpan_argb8u _blend_argb8u_PRE;
     O2BlendSpan_argb32f _blend_argb32f_PRE;
     O2WriteCoverage_argb8u _writeCoverage_argb8u_PRE;
-    void (*_blendFunction)();
-    void (*_writeCoverageFunction)();
+    O2WriteCoverage_argb32f _writeCoverage_argb32f_PRE;
+
+    // Effective global alpha for the next composite, captured from the current
+    // graphics state by O2ContextSetupPaintAndBlendMode. 1 means bypass.
+    O2Float _globalAlpha;
 
     int _vpx, _vpy, _vpwidth, _vpheight;
 
@@ -118,6 +127,11 @@ void O2RasterizerFill(O2Context_builtin *self, int fillRule);
 
 void O2ContextSetupPaintAndBlendMode(O2Context_builtin *self, O2PaintRef paint,
                                      O2BlendMode blendMode);
+O2Float O2ContextEffectiveGlobalAlpha(O2Context_builtin *self);
+void O2ApplyGlobalAlphaToSpan_argb8u_PRE(O2argb8u *span, int length,
+                                         O2Float alpha);
+void O2ApplyGlobalAlphaToSpan_argb32f_PRE(O2argb32f *span, int length,
+                                          O2Float alpha);
 void O2RasterizeSetMask(O2Context_builtin *self, O2Surface *mask);
 void O2ContextSetPaint(O2Context_builtin *self, O2Paint *paint);
 

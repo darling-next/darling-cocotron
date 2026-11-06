@@ -5,6 +5,7 @@
 #import <QuartzCore/CAMediaTimingFunction.h>
 #import <QuartzCore/CARenderer.h>
 #import "CALayerInternal.h"
+#import "CARemoteLayerInternal.h"
 
 NSString *const kCARendererColorSpace = @"kCARendererColorSpace";
 
@@ -34,7 +35,7 @@ NSString *const kCARendererColorSpace = @"kCARendererColorSpace";
                                      options: options] autorelease];
 }
 
-static void startAnimationsInLayer(CALayer *layer, CFTimeInterval currentTime) {
+void CAStartAnimationsInLayer(CALayer *layer, CFTimeInterval currentTime) {
     NSArray *keys = [layer animationKeys];
 
     for (NSString *key in keys) {
@@ -48,13 +49,18 @@ static void startAnimationsInLayer(CALayer *layer, CFTimeInterval currentTime) {
     }
 
     for (CALayer *child in layer.sublayers)
-        startAnimationsInLayer(child, currentTime);
+        CAStartAnimationsInLayer(child, currentTime);
 }
 
 - (void) beginFrameAtTime: (CFTimeInterval) currentTime
                 timeStamp: (CVTimeStamp *) timeStamp
 {
-    startAnimationsInLayer(_rootLayer, currentTime);
+    CARemoteTransactionLock();
+    @try {
+        CAStartAnimationsInLayer(_rootLayer, currentTime);
+    } @finally {
+        CARemoteTransactionUnlock();
+    }
 }
 
 static inline CGFloat cubed(CGFloat value) {
@@ -100,8 +106,8 @@ static CGFloat mediaTimingScale(CAAnimation *animation,
     return applyMediaTimingFunction(function, zeroToOne);
 }
 
-static CGFloat interpolateFloatInLayerKey(CALayer *layer, NSString *key,
-                                          CFTimeInterval currentTime)
+CGFloat CAInterpolateFloatInLayerKey(CALayer *layer, NSString *key,
+                                     CFTimeInterval currentTime)
 {
     CAAnimation *animation = [layer animationForKey: key];
 
@@ -131,8 +137,8 @@ static CGFloat interpolateFloatInLayerKey(CALayer *layer, NSString *key,
     return 0;
 }
 
-static CGPoint interpolatePointInLayerKey(CALayer *layer, NSString *key,
-                                          CFTimeInterval currentTime)
+CGPoint CAInterpolatePointInLayerKey(CALayer *layer, NSString *key,
+                                     CFTimeInterval currentTime)
 {
     CAAnimation *animation = [layer animationForKey: key];
 
@@ -163,8 +169,8 @@ static CGPoint interpolatePointInLayerKey(CALayer *layer, NSString *key,
     return CGPointMake(0, 0);
 }
 
-static CGRect interpolateRectInLayerKey(CALayer *layer, NSString *key,
-                                        CFTimeInterval currentTime)
+CGRect CAInterpolateRectInLayerKey(CALayer *layer, NSString *key,
+                                   CFTimeInterval currentTime)
 {
     CAAnimation *animation = [layer animationForKey: key];
 
@@ -272,6 +278,7 @@ void CATexImage2DCGImage(CGImageRef image) {
 
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, imageWidth, imageHeight, 0,
                  glFormat, glType, pixelBytes);
+    CFRelease(data);
 }
 
 - (void) _renderLayer: (CALayer *) layer
@@ -289,11 +296,11 @@ void CATexImage2DCGImage(CGImageRef image) {
         if (glIsTexture(texture) == GL_FALSE) {
             loadPixelData = GL_TRUE;
         }
-        glBindTexture(GL_TEXTURE_2D, texture);
     }
+    glBindTexture(GL_TEXTURE_2D, texture);
 
-    if (loadPixelData) {
-        CGImageRef image = layer.contents;
+    CGImageRef image = layer.contents;
+    if (loadPixelData && image) {
 
         CATexImage2DCGImage(image);
 
@@ -308,12 +315,12 @@ void CATexImage2DCGImage(CGImageRef image) {
     }
 
     CGPoint anchorPoint =
-            interpolatePointInLayerKey(layer, @"anchorPoint", currentTime);
+            CAInterpolatePointInLayerKey(layer, @"anchorPoint", currentTime);
     CGPoint position =
-            interpolatePointInLayerKey(layer, @"position", currentTime);
-    CGRect bounds = interpolateRectInLayerKey(layer, @"bounds", currentTime);
+            CAInterpolatePointInLayerKey(layer, @"position", currentTime);
+    CGRect bounds = CAInterpolateRectInLayerKey(layer, @"bounds", currentTime);
     CGFloat opacity =
-            interpolateFloatInLayerKey(layer, @"opacity", currentTime);
+            CAInterpolateFloatInLayerKey(layer, @"opacity", currentTime);
 
     GLfloat textureVertices[4 * 2];
     GLfloat vertices[4 * 3];
@@ -356,37 +363,51 @@ void CATexImage2DCGImage(CGImageRef image) {
     //  glRotatef(1,0,0,1);
     glColor4f(opacity, opacity, opacity, opacity);
 
-    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    if (image)
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 
     for (CALayer *child in layer.sublayers)
         [self _renderLayer: child z: z + 1 currentTime: currentTime];
+
+    CALayer *hosted = [layer _copyHostedLayer];
+    if (hosted) {
+        CAStartAnimationsInLayer(hosted, currentTime);
+        [self _renderLayer:hosted z:z + 1 currentTime:currentTime];
+        [hosted release];
+    }
 
     glPopMatrix();
 }
 
 - (void) render {
-    glMatrixMode(GL_MODELVIEW);
-    glLoadIdentity();
+    CARemoteTransactionLock();
+    @try {
+        glMatrixMode(GL_MODELVIEW);
+        glLoadIdentity();
 
-    glClearColor(0, 0, 0, 1);
-    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        glClearColor(0, 0, 0, 1);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
-    glEnable(GL_DEPTH_TEST);
-    glDepthFunc(GL_LEQUAL);
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(GL_LEQUAL);
 
-    glEnable(GL_TEXTURE_2D);
-    glEnableClientState(GL_VERTEX_ARRAY);
-    glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+        glEnable(GL_TEXTURE_2D);
+        glEnableClientState(GL_VERTEX_ARRAY);
+        glEnableClientState(GL_TEXTURE_COORD_ARRAY);
 
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
 
-    glAlphaFunc(GL_GREATER, 0);
-    glEnable(GL_ALPHA_TEST);
+        glAlphaFunc(GL_GREATER, 0);
+        glEnable(GL_ALPHA_TEST);
 
-    [self _renderLayer: _rootLayer z: 0 currentTime: CACurrentMediaTime()];
+        [self _renderLayer: _rootLayer z: 0 currentTime: CACurrentMediaTime()];
 
-    glFlush();
+        glFlush();
+        CARenderServerRecordFrame();
+    } @finally {
+        CARemoteTransactionUnlock();
+    }
 }
 
 - (void) endFrame {

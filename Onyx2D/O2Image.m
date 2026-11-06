@@ -94,19 +94,10 @@ ONYX2D_STATIC BOOL initFunctionsForRGBColorSpace(O2Image *self,
             return YES;
 
         case 24:
-            switch (bitmapInfo & kO2BitmapAlphaInfoMask) {
-            case kO2ImageAlphaNone:
-                switch (bitmapInfo & kO2BitmapByteOrderMask) {
-                case kO2BitmapByteOrder16Little:
-                case kO2BitmapByteOrder32Little:
-                    self->_read_argb8u = O2ImageRead_ABGR8888_to_argb8u;
-                    return YES;
-
-                case kO2BitmapByteOrder16Big:
-                case kO2BitmapByteOrder32Big:
-                    self->_read_argb8u = O2ImageRead_RGBA8888_to_argb8u;
-                    return YES;
-                }
+            // Three byte components have no 16/32-bit byte ordering.
+            // Reuse the packed reader; a four-byte reader overruns the row.
+            if (bitmapInfo == kO2ImageAlphaNone) {
+                self->_read_argb8u = O2ImageRead_RGB888_to_argb8u;
                 return YES;
             }
             break;
@@ -292,7 +283,8 @@ ONYX2D_STATIC BOOL initFunctionsForParameters(O2Image *self,
     self->_read_a32f = O2ImageRead_ANY_to_A8_to_Af;
     self->_read_argb32f = O2ImageRead_ANY_to_argb8u_to_argb32f;
 
-    if ((bitmapInfo & kO2BitmapByteOrderMask) == kO2BitmapByteOrderDefault) {
+    if (bitsPerPixel != 24 &&
+        (bitmapInfo & kO2BitmapByteOrderMask) == kO2BitmapByteOrderDefault) {
 #ifdef __LITTLE_ENDIAN__
         bitmapInfo |= kO2BitmapByteOrder32Little;
 #else
@@ -941,6 +933,8 @@ O2argb8u *O2ImageRead_RGBA8888_to_argb8u(O2Image *self, int x, int y,
     if (scanline == NULL)
         return NULL;
 
+    uint8_t opaque = (self->_bitmapInfo & kO2BitmapAlphaInfoMask) ==
+                            kO2ImageAlphaNoneSkipLast ? 255 : 0;
     scanline += x * 4;
     for (i = 0; i < length; i++) {
         O2argb8u result;
@@ -948,7 +942,7 @@ O2argb8u *O2ImageRead_RGBA8888_to_argb8u(O2Image *self, int x, int y,
         result.r = scanline[0];
         result.g = scanline[1];
         result.b = scanline[2];
-        result.a = scanline[3];
+        result.a = scanline[3] | opaque;
         *span++ = result;
         scanline += 4;
     }
@@ -964,11 +958,13 @@ O2argb8u *O2ImageRead_ABGR8888_to_argb8u(O2Image *self, int x, int y,
     if (scanline == NULL)
         return NULL;
 
+    uint8_t opaque = (self->_bitmapInfo & kO2BitmapAlphaInfoMask) ==
+                            kO2ImageAlphaNoneSkipLast ? 255 : 0;
     scanline += x * 4;
     for (i = 0; i < length; i++) {
         O2argb8u result;
 
-        result.a = *scanline++;
+        result.a = *scanline++ | opaque;
         result.b = *scanline++;
         result.g = *scanline++;
         result.r = *scanline++;

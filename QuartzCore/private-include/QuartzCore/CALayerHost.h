@@ -17,7 +17,11 @@
  along with Darling.  If not, see <http://www.gnu.org/licenses/>.
 */
 
-#import <Foundation/Foundation.h>
+#import <QuartzCore/CALayer.h>
+#include <stdint.h>
 
-@interface CALayerHost : NSObject
+@interface CALayerHost : CALayer {
+    uint32_t _contextId;
+}
+@property uint32_t contextId;
 @end

@@ -18,6 +18,26 @@
 */
 
 #import <Foundation/Foundation.h>
+#include <mach/mach.h>
+#include <sys/types.h>
+#include <stdint.h>
 
-@interface CAContext : NSObject
+@class CALayer;
+
+@interface CAContext : NSObject {
+@package
+    mach_port_t _remotePort;
+    uint32_t _contextId;
+    pid_t _ownerPID;
+    CALayer *_layer;
+    CAContext *_nextContext;
+    BOOL _valid;
+    BOOL _dirty;
+}
++ (CAContext *)remoteContextWithOptions:(NSDictionary *)options;
+@property(readonly) uint32_t contextId;
+@property(retain) CALayer *layer;
+@property(readonly, getter=isValid) BOOL valid;
+- (void)invalidate;
+- (void)_markDirty;
 @end

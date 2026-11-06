@@ -24,3 +24,18 @@
 - (NSNumber *) _textureId;
 - (void) _setTextureId: (NSNumber *) value;
 @end
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+__attribute__((visibility("hidden")))
+void CAStartAnimationsInLayer(CALayer *layer, CFTimeInterval time);
+__attribute__((visibility("hidden")))
+CGFloat CAInterpolateFloatInLayerKey(CALayer *layer, NSString *key, CFTimeInterval time);
+__attribute__((visibility("hidden")))
+CGPoint CAInterpolatePointInLayerKey(CALayer *layer, NSString *key, CFTimeInterval time);
+__attribute__((visibility("hidden")))
+CGRect CAInterpolateRectInLayerKey(CALayer *layer, NSString *key, CFTimeInterval time);
+#ifdef __cplusplus
+}
+#endif

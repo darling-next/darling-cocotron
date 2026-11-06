@@ -18,19 +18,34 @@
 */
 
 #import <QuartzCore/CALayerHost.h>
-#import <Foundation/NSMethodSignature.h>
-#import <Foundation/NSInvocation.h>
+#import <QuartzCore/CALayerContext.h>
+#import "CALayerInternal.h"
+#import "CARemoteLayerInternal.h"
 
 @implementation CALayerHost
 
-- (NSMethodSignature *)methodSignatureForSelector:(SEL)aSelector
-{
-    return [NSMethodSignature signatureWithObjCTypes: "v@:"];
+- (uint32_t)contextId { return _contextId; }
+
+- (void)setContextId:(uint32_t)identifier {
+    CARemoteTransactionLock();
+    @try {
+        _contextId = identifier;
+        [self _remoteLayerChanged];
+        if (_contextId)
+            [_context startTimerIfNeeded];
+    } @finally {
+        CARemoteTransactionUnlock();
+    }
 }
 
-- (void)forwardInvocation:(NSInvocation *)anInvocation
-{
-    NSLog(@"Stub called: %@ in %@", NSStringFromSelector([anInvocation selector]), [self class]);
+- (void)_setContext:(CALayerContext *)context {
+    [super _setContext:context];
+    if (_contextId)
+        [context startTimerIfNeeded];
+}
+
+- (CALayer *)_copyHostedLayer {
+    return CARemoteCopyLayer(_contextId);
 }
 
 @end

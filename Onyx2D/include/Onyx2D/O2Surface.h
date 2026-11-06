@@ -90,6 +90,7 @@ void *O2SurfaceGetPixelBytes(O2Surface *surface);
 size_t O2SurfaceGetWidth(O2Surface *surface);
 size_t O2SurfaceGetHeight(O2Surface *surface);
 size_t O2SurfaceGetBytesPerRow(O2Surface *surface);
+BOOL O2SurfaceUsesFloatSpans(O2Surface *surface);
 
 O2ImageRef O2SurfaceCreateImage(O2Surface *surface);
 

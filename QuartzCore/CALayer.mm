@@ -3,6 +3,10 @@
 #import <QuartzCore/CALayer.h>
 #import <QuartzCore/CALayerContext.h>
 #import <QuartzCore/CATransaction.h>
+#import <QuartzCore/CAContext.h>
+#import <QuartzCore/CALayerHost.h>
+#import "CARemoteLayerInternal.h"
+#import "CALayerInternal.h"
 
 NSString *const kCAFilterLinear = @"linear";
 NSString *const kCAFilterNearest = @"nearest";
@@ -36,11 +40,42 @@ NSString *const kCAContentsFormatGray8Uint = @"Gray8";
     return [[[self alloc] init] autorelease];
 }
 
+
++ (CALayer *)layerWithRemoteClientId:(uint32_t)identifier {
+    CALayerHost *host = [CALayerHost layer];
+    [host setContextId:identifier];
+    return host;
+}
+
+- (id)_remoteContext {
+    return _remoteContext;
+}
+
+- (void)_setRemoteContext:(id)context {
+    if (_remoteContext == context)
+        return;
+    CARemoteTransactionGuard guard;
+    if (context && _remoteContext && _remoteContext != context)
+        [NSException raise:NSInvalidArgumentException
+                    format:@"Layer already belongs to a remote context"];
+    for (CALayer *child in _sublayers)
+        [child _setRemoteContext:context];
+    _remoteContext = context;
+}
+
+- (void)_remoteLayerChanged {
+    [_remoteContext _markDirty];
+}
+
+- (CALayer *)_copyHostedLayer {
+    return nil;
+}
 - (CALayerContext *) _context {
     return _context;
 }
 
 - (void) _setContext: (CALayerContext *) context {
+    CARemoteTransactionGuard guard;
     if (_context != context) {
         [_context deleteTextureId: _textureId];
         [_textureId release];
@@ -61,13 +96,30 @@ NSString *const kCAContentsFormatGray8Uint = @"Gray8";
 }
 
 - (void) setSublayers: (NSArray *) sublayers {
-    sublayers = [sublayers copy];
+    CARemoteTransactionGuard guard;
+    for (CALayer *child in sublayers) {
+        if (![child isKindOfClass:[CALayer class]])
+            [NSException raise:NSInvalidArgumentException format:@"Expected a CALayer sublayer"];
+        for (CALayer *ancestor = self; ancestor; ancestor = ancestor->_superlayer)
+            if (ancestor == child)
+                [NSException raise:NSInvalidArgumentException format:@"Cyclic layer tree"];
+        if (child->_remoteContext && child->_remoteContext != _remoteContext)
+            [NSException raise:NSInvalidArgumentException
+                        format:@"Sublayer belongs to a different remote context"];
+    }
+    NSArray *replacement = [sublayers copy];
+    for (CALayer *child in _sublayers) {
+        child->_superlayer = nil;
+        [child _setRemoteContext:nil];
+    }
+    for (CALayer *child in replacement)
+        [child removeFromSuperlayer];
     [_sublayers release];
-    _sublayers = sublayers;
-    [_sublayers makeObjectsPerformSelector: @selector(_setSuperLayer:)
-                                withObject: self];
-    [_sublayers makeObjectsPerformSelector: @selector(_setContext:)
-                                withObject: _context];
+    _sublayers = replacement;
+    [_sublayers makeObjectsPerformSelector:@selector(_setSuperLayer:) withObject:self];
+    [_sublayers makeObjectsPerformSelector:@selector(_setContext:) withObject:_context];
+    [_sublayers makeObjectsPerformSelector:@selector(_setRemoteContext:) withObject:_remoteContext];
+    [self _remoteLayerChanged];
 }
 
 - (id<CALayerDelegate>) delegate {
@@ -83,7 +135,9 @@ NSString *const kCAContentsFormatGray8Uint = @"Gray8";
 }
 
 - (void) setAnchorPoint: (CGPoint) value {
+    CARemoteTransactionGuard guard;
     _anchorPoint = value;
+    [self _remoteLayerChanged];
 }
 
 - (CGPoint) position {
@@ -91,6 +145,7 @@ NSString *const kCAContentsFormatGray8Uint = @"Gray8";
 }
 
 - (void) setPosition: (CGPoint) value {
+    CARemoteTransactionGuard guard;
     CAAnimation *animation = [self animationForKey: @"position"];
 
     if (animation == nil && ![CATransaction disableActions]) {
@@ -101,6 +156,7 @@ NSString *const kCAContentsFormatGray8Uint = @"Gray8";
     }
 
     _position = value;
+    [self _remoteLayerChanged];
 }
 
 - (CGRect) bounds {
@@ -108,6 +164,7 @@ NSString *const kCAContentsFormatGray8Uint = @"Gray8";
 }
 
 - (void) setBounds: (CGRect) value {
+    CARemoteTransactionGuard guard;
     CAAnimation *animation = [self animationForKey: @"bounds"];
 
     if (animation == nil && ![CATransaction disableActions]) {
@@ -118,6 +175,7 @@ NSString *const kCAContentsFormatGray8Uint = @"Gray8";
     }
 
     _bounds = value;
+    [self _remoteLayerChanged];
 }
 
 - (CGRect) frame {
@@ -132,6 +190,7 @@ NSString *const kCAContentsFormatGray8Uint = @"Gray8";
 
 - (void) setFrame: (CGRect) value {
 
+    CARemoteTransactionGuard guard;
     CGPoint position;
 
     position.x = value.origin.x + value.size.width * _anchorPoint.x;
@@ -146,11 +205,12 @@ NSString *const kCAContentsFormatGray8Uint = @"Gray8";
     [self setBounds: bounds];
 }
 
-- (CGFloat) opacity {
+- (float) opacity {
     return _opacity;
 }
 
-- (void) setOpacity: (CGFloat) value {
+- (void) setOpacity: (float) value {
+    CARemoteTransactionGuard guard;
     CAAnimation *animation = [self animationForKey: @"opacity"];
 
     if (animation == nil && ![CATransaction disableActions]) {
@@ -161,6 +221,7 @@ NSString *const kCAContentsFormatGray8Uint = @"Gray8";
     }
 
     _opacity = value;
+    [self _remoteLayerChanged];
 }
 
 - (BOOL) opaque {
@@ -168,7 +229,9 @@ NSString *const kCAContentsFormatGray8Uint = @"Gray8";
 }
 
 - (void) setOpaque: (BOOL) value {
+    CARemoteTransactionGuard guard;
     _opaque = value;
+    [self _remoteLayerChanged];
 }
 
 - (id) contents {
@@ -176,9 +239,11 @@ NSString *const kCAContentsFormatGray8Uint = @"Gray8";
 }
 
 - (void) setContents: (id) value {
+    CARemoteTransactionGuard guard;
     value = [value retain];
     [_contents release];
     _contents = value;
+    [self _remoteLayerChanged];
 }
 
 - (CATransform3D) transform {
@@ -186,7 +251,9 @@ NSString *const kCAContentsFormatGray8Uint = @"Gray8";
 }
 
 - (void) setTransform: (CATransform3D) value {
+    CARemoteTransactionGuard guard;
     _transform = value;
+    [self _remoteLayerChanged];
 }
 
 - (CATransform3D) sublayerTransform {
@@ -194,7 +261,9 @@ NSString *const kCAContentsFormatGray8Uint = @"Gray8";
 }
 
 - (void) setSublayerTransform: (CATransform3D) value {
+    CARemoteTransactionGuard guard;
     _sublayerTransform = value;
+    [self _remoteLayerChanged];
 }
 
 - (NSString *) minificationFilter {
@@ -202,9 +271,11 @@ NSString *const kCAContentsFormatGray8Uint = @"Gray8";
 }
 
 - (void) setMinificationFilter: (NSString *) value {
+    CARemoteTransactionGuard guard;
     value = [value copy];
     [_minificationFilter release];
     _minificationFilter = value;
+    [self _remoteLayerChanged];
 }
 
 - (NSString *) magnificationFilter {
@@ -212,9 +283,11 @@ NSString *const kCAContentsFormatGray8Uint = @"Gray8";
 }
 
 - (void) setMagnificationFilter: (NSString *) value {
+    CARemoteTransactionGuard guard;
     value = [value copy];
     [_magnificationFilter release];
     _magnificationFilter = value;
+    [self _remoteLayerChanged];
 }
 
 - init {
@@ -236,10 +309,16 @@ NSString *const kCAContentsFormatGray8Uint = @"Gray8";
 }
 
 - (void) dealloc {
+    for (CALayer *child in _sublayers) {
+        child->_superlayer = nil;
+        [child _setRemoteContext:nil];
+    }
     [_sublayers release];
     [_animations release];
     [_minificationFilter release];
     [_magnificationFilter release];
+    [_contents release];
+    [_textureId release];
     [super dealloc];
 }
 
@@ -255,10 +334,21 @@ NSString *const kCAContentsFormatGray8Uint = @"Gray8";
 }
 
 - (void) addSublayer: (CALayer *) layer {
+    CARemoteTransactionGuard guard;
+    if (!layer)
+        [NSException raise:NSInvalidArgumentException format:@"Expected a CALayer"];
+    for (CALayer *ancestor = self; ancestor; ancestor = ancestor->_superlayer)
+        if (ancestor == layer)
+            [NSException raise:NSInvalidArgumentException format:@"Cyclic layer tree"];
+    if (layer->_remoteContext && !layer->_superlayer)
+        [NSException raise:NSInvalidArgumentException
+                    format:@"Detach the remote context before reparenting its root"];
+    [layer removeFromSuperlayer];
     [self setSublayers: [_sublayers arrayByAddingObject: layer]];
 }
 
 - (void) replaceSublayer: (CALayer *) layer with: (CALayer *) other {
+    CARemoteTransactionGuard guard;
     NSMutableArray *layers = [_sublayers mutableCopy];
     NSUInteger index = [_sublayers indexOfObjectIdenticalTo: layer];
 
@@ -293,14 +383,69 @@ NSString *const kCAContentsFormatGray8Uint = @"Gray8";
         [_delegate drawLayer: self inContext: context];
 }
 
+static void renderLayerToContext(CALayer *layer, CGContextRef context,
+                                 CFTimeInterval time, BOOL root) {
+    CGRect bounds = CAInterpolateRectInLayerKey(layer, @"bounds", time);
+    CGFloat opacity = CAInterpolateFloatInLayerKey(layer, @"opacity", time);
+    if (opacity <= 0)
+        return;
+    if (opacity > 1)
+        opacity = 1;
+    CALayer *hosted = [layer _copyHostedLayer];
+    BOOL group = opacity < 1 && ([[layer sublayers] count] || hosted);
+    CGContextSaveGState(context);
+    if (!root) {
+        CGPoint position = CAInterpolatePointInLayerKey(layer, @"position", time);
+        CGPoint anchor = CAInterpolatePointInLayerKey(layer, @"anchorPoint", time);
+        CGContextTranslateCTM(context, position.x, position.y);
+        CATransform3D transform = [layer transform];
+        CGContextConcatCTM(context, CGAffineTransformMake(transform.m11, transform.m12,
+            transform.m21, transform.m22, transform.m41, transform.m42));
+        CGContextTranslateCTM(context, -bounds.size.width * anchor.x,
+                              -bounds.size.height * anchor.y);
+    }
+    CGContextTranslateCTM(context, -bounds.origin.x, -bounds.origin.y);
+    CGContextSetAlpha(context, opacity);
+    if (group)
+        CGContextBeginTransparencyLayer(context, NULL);
+    CGImageRef image = (CGImageRef)[layer contents];
+    if (image)
+        CGContextDrawImage(context, bounds, image);
+    CATransform3D transform = [layer sublayerTransform];
+    CGContextConcatCTM(context, CGAffineTransformMake(transform.m11, transform.m12,
+        transform.m21, transform.m22, transform.m41, transform.m42));
+    for (CALayer *child in [layer sublayers])
+        renderLayerToContext(child, context, time, NO);
+    if (hosted) {
+        CAStartAnimationsInLayer(hosted, time);
+        renderLayerToContext(hosted, context, time, YES);
+        [hosted release];
+    }
+    if (group)
+        CGContextEndTransparencyLayer(context);
+    CGContextRestoreGState(context);
+}
+
+- (void)renderInContext:(CGContextRef)context {
+    CARemoteTransactionGuard guard;
+    CFTimeInterval time = CACurrentMediaTime();
+    CAStartAnimationsInLayer(self, time);
+    renderLayerToContext(self, context, time, YES);
+    CARenderServerRecordFrame();
+}
+
 - (BOOL) needsDisplay {
     return _needsDisplay;
 }
 
 - (void) removeFromSuperlayer {
+    CARemoteTransactionGuard guard;
+    if (!_superlayer)
+        return;
     [_superlayer _removeSublayer: self];
     _superlayer = nil;
     [self _setContext: nil];
+    [self _setRemoteContext:nil];
 }
 
 - (void) setNeedsDisplay {
@@ -312,11 +457,13 @@ NSString *const kCAContentsFormatGray8Uint = @"Gray8";
 }
 
 - (void) addAnimation: (CAAnimation *) animation forKey: (NSString *) key {
-    if (_context == nil)
+    CARemoteTransactionGuard guard;
+    if (_context == nil && _remoteContext == nil)
         return;
 
     [_animations setObject: animation forKey: key];
     [_context startTimerIfNeeded];
+    [self _remoteLayerChanged];
 }
 
 - (CAAnimation *) animationForKey: (NSString *) key {
@@ -324,11 +471,15 @@ NSString *const kCAContentsFormatGray8Uint = @"Gray8";
 }
 
 - (void) removeAllAnimations {
+    CARemoteTransactionGuard guard;
     [_animations removeAllObjects];
+    [self _remoteLayerChanged];
 }
 
 - (void) removeAnimationForKey: (NSString *) key {
+    CARemoteTransactionGuard guard;
     [_animations removeObjectForKey: key];
+    [self _remoteLayerChanged];
 }
 
 - (NSArray *) animationKeys {

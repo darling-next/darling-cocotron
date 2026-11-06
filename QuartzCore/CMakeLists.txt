@@ -31,13 +31,16 @@ set(QuartzCore_sources
 	CAEmitterCell.m
 	CAEmitterLayer.m
 	CALayerContext.m
-	CALayer.m
+	CALayer.mm
 	CALayerHost.m
 	CATextLayer.m
 	CAMediaTimingFunction.m
 	CAPropertyAnimation.m
 	CARenderer.m
 	CARenderServer.m
+	CARemoteLayer.m
+	CARemoteScene.mm
+	CARemoteTransport.mm
 	CATransactionGroup.m
 	CATransaction.m
 	CATransform3D.m

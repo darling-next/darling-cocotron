@@ -102,33 +102,21 @@ static inline O2argb8u O2argb8uMultiplyByCoverageAdd(O2argb8u left,
                                                      O2argb8u right,
                                                      uint32_t rightCoverage)
 {
-    uint32_t srb = *(uint32_t *) &left;
-    uint32_t sag = srb >> 8;
-
-    sag &= 0x00FF00FF;
-    srb &= 0x00FF00FF;
-    sag = ((sag * leftCoverage) >> 8) & 0x00FF00FF;
-    srb = ((srb * leftCoverage) >> 8) & 0x00FF00FF;
-
-    uint32_t drb = *(uint32_t *) &right;
-    uint32_t dag = drb >> 8;
-
-    dag &= 0x00FF00FF;
-    drb &= 0x00FF00FF;
-
-    dag = ((dag * rightCoverage) >> 8) & 0x00FF00FF;
-    drb = ((drb * rightCoverage) >> 8) & 0x00FF00FF;
-
-    uint32_t r;
-
-    sag += dag;
-    r = RI_INT_MIN(sag, 0x00FF0000) << 8;
-    r |= RI_INT_MIN(sag & 0xFFFF, 255) << 8;
-    srb += drb;
-    r |= RI_INT_MIN(srb, 0x00FF0000);
-    r |= RI_INT_MIN(srb & 0xFFFF, 255);
-
-    return *(O2argb8u *) &r;
+    // Bilinear callers supply complementary weights summing to 256.
+    // Sum before division: truncating each contribution separately darkens
+    // even a constant opaque image by one unit per interpolation dimension.
+    uint32_t source, destination;
+    __builtin_memcpy(&source, &left, sizeof(source));
+    __builtin_memcpy(&destination, &right, sizeof(destination));
+    const uint32_t mask = 0x00FF00FF;
+    uint32_t rb = (((source & mask) * leftCoverage +
+                    (destination & mask) * rightCoverage) >> 8) & mask;
+    uint32_t ag = ((((source >> 8) & mask) * leftCoverage +
+                    ((destination >> 8) & mask) * rightCoverage) >> 8) & mask;
+    uint32_t packed = rb | (ag << 8);
+    O2argb8u result;
+    __builtin_memcpy(&result, &packed, sizeof(result));
+    return result;
 }
 
 static inline O2argb8u O2argb8uAdd(O2argb8u result, O2argb8u other) {

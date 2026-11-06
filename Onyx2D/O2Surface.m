@@ -209,6 +209,16 @@ static void O2SurfaceWrite_argb32f_to_G8(O2Surface *self, int x, int y,
     }
 }
 
+static void O2SurfaceWrite_argb8u_to_G8(O2Surface *self, int x, int y,
+                                      O2argb8u *span, int length)
+{
+    uint8_t *scanline = self->_pixelBytes + y * self->_bytesPerRow + x;
+    for (int i = 0; i < length; ++i) {
+        O2argb8u rgba = span[i];
+        *scanline++ = RI_FLOOR_TO_INT(lRGBtoL(rgba.r, rgba.g, rgba.b) + 0.5f);
+    }
+}
+
 static void O2SurfaceWrite_argb32f_to_argb8u(O2Surface *self, int x, int y,
                                              O2argb32f *span, int length)
 {
@@ -408,6 +418,7 @@ static BOOL initFunctionsForParameters(O2Surface *self, size_t bitsPerComponent,
 
         case 8:
             self->_writeargb32f = O2SurfaceWrite_argb32f_to_G8;
+            self->_writeargb8u = O2SurfaceWrite_argb8u_to_G8;
             return YES;
 
         case 16:
@@ -426,6 +437,7 @@ static BOOL initFunctionsForParameters(O2Surface *self, size_t bitsPerComponent,
 
                 case kO2ImageAlphaLast:
                 case kO2ImageAlphaPremultipliedLast:
+                case kO2ImageAlphaNoneSkipLast:
                     switch (bitmapInfo & kO2BitmapByteOrderMask) {
                     case kO2BitmapByteOrderDefault:
                     case kO2BitmapByteOrder16Little:
@@ -445,6 +457,7 @@ static BOOL initFunctionsForParameters(O2Surface *self, size_t bitsPerComponent,
                     break;
 
                 case kO2ImageAlphaPremultipliedFirst:
+                case kO2ImageAlphaNoneSkipFirst:
                     switch (bitmapInfo & kO2BitmapByteOrderMask) {
                     case kO2BitmapByteOrderDefault:
                     case kO2BitmapByteOrder16Little:
@@ -457,11 +470,6 @@ static BOOL initFunctionsForParameters(O2Surface *self, size_t bitsPerComponent,
                 case kO2ImageAlphaFirst:
                     break;
 
-                case kO2ImageAlphaNoneSkipLast:
-                    break;
-
-                case kO2ImageAlphaNoneSkipFirst:
-                    break;
                 }
             } else if ([colorSpace type] == kO2ColorSpaceModelCMYK) {
                 switch (bitmapInfo & kO2BitmapByteOrderMask) {
@@ -536,27 +544,46 @@ static BOOL initFunctionsForParameters(O2Surface *self, size_t bitsPerComponent,
               colorSpace: (O2ColorSpaceRef) colorSpace
               bitmapInfo: (O2BitmapInfo) bitmapInfo
 {
-    O2DataProvider *provider;
-    int bitsPerPixel = 32;
+    if (pthread_mutex_init(&_lock, NULL) != 0) {
+        [super dealloc];
+        return nil;
+    }
 
+    O2ColorSpaceModel model = colorSpace ? O2ColorSpaceGetModel(colorSpace) : -1;
+    if (model != kO2ColorSpaceModelRGB &&
+        model != kO2ColorSpaceModelMonochrome &&
+        model != kO2ColorSpaceModelCMYK) {
+        [self release];
+        return nil;
+    }
+    size_t components = O2ColorSpaceGetNumberOfComponents(colorSpace);
+    if ((bitmapInfo & kO2BitmapAlphaInfoMask) != kO2ImageAlphaNone)
+        ++components;
+    if (bitsPerComponent == 0 || bitsPerComponent > SIZE_MAX / components) {
+        [self release];
+        return nil;
+    }
+    size_t bitsPerPixel = bitsPerComponent * components;
+    if (width == 0 || height == 0 || width > (SIZE_MAX - 7) / bitsPerPixel) {
+        [self release];
+        return nil;
+    }
+    size_t minimumRowBytes = (width * bitsPerPixel + 7) / 8;
+    if (bytesPerRow == 0)
+        bytesPerRow = minimumRowBytes;
+    if (bytesPerRow < minimumRowBytes || height > SIZE_MAX / bytesPerRow) {
+        [self release];
+        return nil;
+    }
+
+    O2DataProvider *provider;
     if (bytes != NULL) {
         provider = [[[O2DataProvider alloc] initWithBytes: bytes
                                                    length: bytesPerRow * height]
                 autorelease];
         m_ownsData = NO;
     } else {
-        if (bytesPerRow > 0 && bytesPerRow < (width * bitsPerPixel) / 8) {
-            NSLog(@"invalid bytes per row=%zu", bytesPerRow);
-            bytesPerRow = 0;
-        }
-
-        if (bytesPerRow == 0)
-            bytesPerRow = (width * bitsPerPixel) / 8;
-
-        NSMutableData *data = [NSMutableData
-                dataWithLength: bytesPerRow * height *
-                                sizeof(uint8_t)]; // this will also zero the
-                                                  // bytes
+        NSMutableData *data = [NSMutableData dataWithLength: bytesPerRow * height];
         provider =
                 [O2DataProviderCreateWithCFData((CFDataRef) data) autorelease];
         m_ownsData = YES;
@@ -580,11 +607,12 @@ static BOOL initFunctionsForParameters(O2Surface *self, size_t bitsPerComponent,
         _pixelBytes = (void *) [provider bytes];
 
     if (!initFunctionsForParameters(self, bitsPerComponent, _bitsPerPixel,
-                                    colorSpace, bitmapInfo))
-        NSLog(@"O2Surface -init error, return");
+                                    colorSpace, bitmapInfo)) {
+        [self release];
+        return nil;
+    }
 
     _clampExternalPixels = NO; // only set to yes if premultiplied
-    pthread_mutex_init(&_lock, NULL);
     return self;
 }
 
@@ -646,6 +674,12 @@ size_t O2SurfaceGetHeight(O2Surface *surface) {
 
 size_t O2SurfaceGetBytesPerRow(O2Surface *surface) {
     return surface->_bytesPerRow;
+}
+
+BOOL O2SurfaceUsesFloatSpans(O2Surface *surface) {
+    return surface != nil &&
+           (surface->_writeargb8u == NULL || surface->_bitsPerComponent > 8 ||
+            (surface->_bitmapInfo & kO2BitmapFloatComponents) != 0);
 }
 
 O2ImageRef O2SurfaceCreateImage(O2Surface *self) {
